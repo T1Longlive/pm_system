@@ -11,7 +11,7 @@ frontend/src/
 ├── vite-env.d.ts        # vite/client 引用 + wangEditor-for-vue 组件类型声明（TS7016 兜底）
 ├── router/index.ts      # 路由表（14 条）+ 全局前置守卫（登录/回填/管理员/强制改密）
 ├── stores/user.ts       # Pinia 会话（token/userInfo/forceChangePwd，localStorage 持久化）
-├── api/                 # request.ts 统一实例 + 12 个领域 API 模块
+├── api/                 # request.ts 统一实例 + 13 个领域 API 模块
 ├── layout/MainLayout.vue# 主布局（侧边栏菜单 + 顶栏：全局搜索/通知铃铛/用户下拉）
 ├── components/          # 4 个公共组件
 ├── constants/           # craft.ts 工种、requirement.ts 需求枚举、bug.ts 处理/验收进度
@@ -78,7 +78,7 @@ Pinia Options 风格 `defineStore('user', {...})`：
   - `code !== 200`：`ElMessage.error(message || '操作失败')` 并 reject（**页面无需重复弹错**）。
 - **错误分支**：HTTP 401 同样清 token 跳登录；其余原样 reject（如登录页要读 `error.response.data.message` 展示具体原因）。
 
-## 5. 领域 API 模块（`src/api/`，12 个）
+## 5. 领域 API 模块（`src/api/`，13 个）
 
 | 模块 | 导出函数（对应后端接口） |
 |------|------|

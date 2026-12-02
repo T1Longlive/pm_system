@@ -110,6 +110,6 @@ Controller（CurrentUser.getUserId(request) 取当前用户）
 
 1. 生产环境**必须更换** `application.yml` 中 `jwt.secret`（仓库内为示例值）与数据库/Redis 密码。
 2. `/upload/**` 静态资源无鉴权，若附件敏感需增加鉴权或改为受控下载接口。
-3. CORS 当前为 `allowedOriginPatterns("*")` + `allowCredentials(true)`（开发友好；生产建议收敛来源）。
+3. CORS 为**显式来源白名单**：`CORS_ALLOWED_ORIGINS`（逗号分隔，默认 `http://localhost:5173,http://localhost:8081`），配合 `allowCredentials(true)`；**不要填 `*`**。生产经 Nginx 同源代理时，Nginx 必须用 `proxy_set_header Host $http_host` 原样透传端口，否则 Spring 会把同源请求误判为跨域并 403。
 4. token 有效期 5 天，无刷新/注销黑名单机制（无状态 JWT 的固有权衡）。
 5. 操作日志接口的信息边界：管理员可见全部项目日志，普通用户仅见自己创建项目的日志——**依赖 `creator_id` 判定，注意 PM 变更场景**（项目创建者不可转让，暂无此问题）。

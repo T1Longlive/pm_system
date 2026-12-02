@@ -9,7 +9,7 @@
 - `main()` → `SpringApplication.run()`。
 
 ### `config/WebConfig`
-- **CORS**：`/**` 全路径，`allowedOriginPatterns("*")`、允许 GET/POST/PUT/DELETE/PATCH/OPTIONS、任意头、`allowCredentials(true)`、预检缓存 3600s。
+- **CORS**：`/**` 全路径，来源取 `CORS_ALLOWED_ORIGINS`（逗号分隔，默认 `http://localhost:5173,http://localhost:8081`），允许 GET/POST/PUT/DELETE/PATCH/OPTIONS、任意头、`allowCredentials(true)`、预检缓存 3600s。**没有使用 `*` 通配**，避免携带凭证的跨站请求被放行。
 - **拦截器注册**：`JwtInterceptor` 拦截 `/api/**`，排除 `/api/auth/login`。
 - **静态资源**：`/upload/**` → `file:{pm.upload-dir}/`（路径统一正斜杠并以 / 结尾，兼容 Windows）。
 
@@ -18,6 +18,9 @@
 
 ### `config/FileStorageProperties`
 - `@ConfigurationProperties(prefix = "pm")`，字段 `uploadDir`（默认 `D:/pm-upload`）。
+
+### `config/ClockConfig`
+- 提供全局 `Clock` Bean（`Clock.systemDefaultZone()`）。业务代码通过注入 `Clock` 获取「今天/此刻」，单测可替换为固定或可拨动时钟，用于验证状态派生、跨月顺延等时间驱动逻辑。
 
 ## 2. 认证与公共支撑
 
@@ -30,7 +33,7 @@
 | `common/BizException` | `BizException(message)`、`BizException(code, message)` | 业务错误载体（默认 code 500），全局处理器转 HTTP 200 + 业务码 |
 | `common/GlobalExceptionHandler` | `@RestControllerAdvice` | BizException/参数校验（400「参数错误：xxx」）/上传超限（400）/兜底（HTTP 500 + 日志） |
 | `common/CraftConstants` | `PLANNER/FE/BE/OPS/QA/UI`、`ALL_CRAFTS`、`CRAFT_NAMES` | 六工种常量；**PM 不是工种** |
-| `common/NotifyTypes` | 10 个通知类型常量 | 见 [02-backend-modules.md](02-backend-modules.md) 第 9 节 |
+| `common/NotifyTypes` | 10 个通知类型常量 | 见 [02-backend-modules.md](02-backend-modules.md) 第 14 节 |
 
 ## 3. `RequirementServiceImpl` —— 需求 CRUD 与编号生成
 
@@ -74,16 +77,19 @@
 | `getMonthView` | 登录 | 月信息 + 整月日历（灰显依据）+ 当月全部行（含 VOID）按「工种+id」排序 → 按需求分组（GroupVO），groups 按 seq 升序；每行附 `scheduledSum`（排期组跨全部月份格子之和，前端「已排」列与状态派生用） |
 | `listIncompleteRequirements` | 登录 | 退出拦截用：仅返回**当前用户为项目 PM** 的可修复需求（非终态 + 组未排满 + 存在已开工开发工种），普通成员返回空不拦截 |
 
-### `saveRow` 六步详解（格子保存核心）
+### `saveRow` 执行链（格子保存核心）
 
-1. **校验链**：行非 VOID（TODO 可编辑）且需求非终态 → 乐观锁（dto.updatedAt 毫秒 vs 行 updated_at，不一致 409）→ `plannedEffort` 校验（可空、>0、0.1 步进、≤999.99）→ `checkAndNormalizeCells` 格子校验。
-2. **格子校验 `checkAndNormalizeCells`**：日期可解析且属于本月；必须可排班日（否则「X日为非工作日」）；单格 `0 < v ≤ 1` 且为 0.1 整数倍（BigDecimal：`v×10` 与最近整数差 ≤1e-8），规范化一位小数落库。
-3. **同人同日限额 `checkUserDayTotal`**：SQL 统计该用户该日除本行外全部非 VOID 行格子合计，`day` 为绝对日期天然跨月对齐，合计 ≤1 否则 400。
-4. **落库**：**全量替换**该行格子（先 delete 后逐格 insert，空 map=清空）；LambdaUpdateWrapper 更新 plannedEffort（null=清空）并显式推进 updated_at。
-5. **跨月顺延 `checkAndCreateOverflow`**：条件 = plannedEffort 非空 且 **组内跨月已排合计**（其他月份 + 本月新格子）< 计划工期 且 当月剩余可排工作日为 0 → 下月表不存在则自动创建（跨年进位）→ 幂等检查 → 插入 `is_overflow=1` 顺延行（planned_effort=原工期，格子空白）→ 通知负责人 `SCHEDULE_OVERFLOW`；返回 OverflowVO{year, month, carriedEffort=剩余工期}。
-6. **工期同步全组 + 状态对账**：保存工期同步同（需求×工种×负责人）其他月份行；格子与库中比对（忽略精度）有实际变化 → 通知行负责人 `SCHEDULE_CHANGED`；末尾调 `syncStage` 按排期数据对账（排满自动进 DEV，不再排满自动回退 PENDING）；返回新 updatedAt + overflow。
+1. **权限与行状态**：仅该项目 PM；需求非终态（ARCHIVED/CANCELLED 拒绝）；行非 `VOID`。
+2. **乐观锁**：`dto.updatedAt`（毫秒）与库中 `updated_at` 比对，不一致抛 409。
+3. **计划工期校验 `checkPlannedEffort`**：可空；非空时 `> 0`、一位小数（0.1 步进）、`≤ 999.99`。
+4. **格子校验 `checkAndNormalizeCells`**：日期可解析且属于本月；必须可排班日（否则「X日为非工作日」）；单格 `0 < v ≤ 1` 且为 0.1 整数倍（BigDecimal：`v×10` 与最近整数差 ≤1e-8），规范化一位小数落库。
+5. **组内已排不得超工期**：`selectGroupCellsSum` 取其他月份已排 + 本月新格子；若 `> plannedEffort` 直接 400，提示先修改计划工期。
+6. **同人同日限额 `checkUserDayTotal`**：SQL 统计该用户该日除本行外全部非 VOID 行格子合计，`day` 为绝对日期天然跨月对齐，合计 ≤1 否则 400。
+7. **落库与全组同步**：**全量替换**该行格子（先 delete 后逐格 insert，空 map=清空）；`LambdaUpdateWrapper` 更新 `plannedEffort`（null=清空）并显式推进 `updated_at`；同一（需求×工种×负责人）其他月份行同步工期（不动其乐观锁版本）。
+8. **跨月顺延 `checkAndCreateOverflow`**：条件 = 计划工期非空 且 组内跨月已排合计（其他月份 + 本月新格子）< 计划工期 且 当月剩余可排工作日为 0 → 下月表不存在则自动创建（跨年进位）→ 幂等检查 → 插入 `is_overflow=1` 顺延行（planned_effort=原工期，格子空白）→ 通知负责人 `SCHEDULE_OVERFLOW`；返回 OverflowVO{year, month, carriedEffort=剩余工期}。
+9. **状态对账与通知**：末尾调 `syncStage` 按排期数据对账（排满自动进 DEV，不再排满自动回退 PENDING）；格子实际变化才通知行负责人 `SCHEDULE_CHANGED`；返回新 updatedAt + overflow。
 
-## 5. 其他 Service 要点
+## 6. 其他 Service 要点
 
 | 类 | 关键方法/要点 |
 |----|------|
@@ -93,13 +99,13 @@
 | `CalendarServiceImpl` | 实现 **ApplicationRunner**：启动时预生成 `[当月, 今天+12个月]` 缺失日期（周末规则，幂等）；`getMonthDays`：库中记录优先，缺失按周末推导回退（不落库），供排期校验与顺延判定；`updateDay`：类型校验，插入或更新，name=null 清空 |
 | `FileServiceImpl` | 白名单：图片 png/jpg/jpeg/gif/webp ≤10MB（IMAGE）/ 文档 pdf/doc/docx/xlsx/zip ≤50MB（DOC）；文件名剥离路径、扩展名小写、截断 100 字符；落盘 `{upload-dir}/{yyyy}/{MM}/{32位uuid}.{ext}`；返回 url=`/upload/...` |
 | `NotificationServiceImpl` | `send`：同步落库，content 超 300 字截断（`substring(0,299)+"…"`）；`unreadCount`/`markAllRead`：is_read 条件查询/更新 |
-| `BugServiceImpl` | Excel 化编辑模型（详见第 5.1 节） |
-| `DashboardServiceImpl` | `getSummary`：聚合「我参与的项目/需求」计数、状态分布 → 首页卡片；`getMyRequirements`：当前用户相关需求列表（按更新时间倒序，含派生状态） |
-| `ReportsServiceImpl` | 三张报表：`requirementStatusReport`（状态分布）、`workloadReport(months)`（按人×月统计排期工作量）、`projectOverview`（项目维度汇总）；均纯查询、无写库 |
-| `SearchServiceImpl` | `search(keyword)`：跨 需求 / 项目 / Bug / 用户 四类各 `LIMIT 5`，组装分组结果；关键词为空直接返回空结构 |
-| `OperationLogServiceImpl` | `pageLogs`：管理员看全部项目、PM 看自己项目（`project_id IN`）；`listOperators`：返回可选操作人下拉；`record(...)` 供各 Service 埋点（含 `STAGE_SYNC`） |
+| `BugServiceImpl` | Excel 化编辑模型（详见第 6.1 节） |
+| `DashboardServiceImpl` | `summary`：四张卡片 —— 未读通知数、我参与的非终态需求数、本自然月我的排期工时合计、我负责且未归档的待处理 Bug 数；`myRequirements`：我参与的非终态需求，更新时间倒序取 20 条。 |
+| `ReportsServiceImpl` | 三张报表：`requirementStatus`（项目×状态分布，含终态）、`workload(months)`（按人×自然月统计排期工时，排除 VOID）、`projectOverview`（成员数按人去重 / 非终态需求数 / 未归档 Bug 数）；均纯查询、无写库。 |
+| `SearchServiceImpl` | `search(userId, keyword)`：跨 项目 / Bug / 需求 / 人员 四类各 `LIMIT 5`；项目与 Bug 按用户可见范围过滤，需求全员可见（含终态），人员仅返回公开字段；空 keyword 直接返回空结构。 |
+| `OperationLogServiceImpl` | `pageLogs`：管理员看全部项目、PM 看自己创建的项目（`project_id IN`），越权过滤 403；`listOperators`：SQL 层 DISTINCT 返回可见范围内出现过的操作人。本类只负责**查询**，写入由各业务 Service 直接操作 `BizOperationLogMapper`。 |
 
-### 5.1 `BugServiceImpl` —— Bug Excel 化编辑核心
+### 6.1 `BugServiceImpl` —— Bug Excel 化编辑核心
 
 「最后写入胜出」模型：**无乐观锁、无通知**，靠归档态约束写入；但**写操作日志**（2026-09 起）。
 
@@ -115,15 +121,16 @@
 | `addImages` / `deleteImage` | 任何登录用户（未归档行） | 逐张插入（仅 IMAGE）返回 id 列表；删除校验附件归属（biz_type=BUG + biz_id + IMAGE，否则 404）；分别落 `ADD_IMAGE` / `DELETE_IMAGE` 日志 |
 | `generateBugNo` | 私有 | Redis `INCR seq:bug:{projectId}`，key 缺失时 `selectMaxSeq` 回填（SETNX 防竞态），与需求编号同套路 |
 
-> 日志埋点位置（供对照代码）：`BugServiceImpl` 第 138 / 198 / 259 / 283 / 291 / 327 / 345 行。
+> 日志埋点：`writeLog` 在创建、逐格更新、归档、重新打开、删除、增删截图各写路径调用（`biz_type=BUG`，`round_no=1`）。
 
-## 6. Mapper 自定义 SQL（其余为纯 BaseMapper）
+## 7. Mapper 自定义 SQL（其余为纯 BaseMapper）
 
 | Mapper | 方法 | 用途 |
 |------|------|------|
 | `ScheduleRowMapper` | `countRequirementsInMonth` | 当月已有需求数 → 新需求 seq |
 | | `selectUserDayTotal` | 同人同日已排合计（跨需求跨月） |
 | | `selectGroupAggBatch` | 批量取各排期组的「跨全部月份已排合计」，供状态派生（`allRowsPassed` 判定）与列表回显 |
+| | `selectGroupCellsSum` | 某排期组（需求×工种×负责人）跨全部月份、排除指定行后的格子合计（保存校验/顺延判定） |
 | | `selectStartedDevReqIds` | 已有开发行存在排期格子的需求 id 集合（「已开工」判定，退出拦截用） |
 | | `selectCraftDateRange` / `selectCraftDateRangeBatch` | 取某需求某工种涉及的全部格子日期区间（判定该工种是否「全部完成」→ 派生 TEST/ARCHIVING） |
 | `RequirementMapper` | `selectMaxSeq` | `MAX(CAST(RIGHT(req_no,4) AS UNSIGNED))` 流水回填 |
@@ -131,7 +138,7 @@
 
 > 已移除：`selectReadyReqIdsWithDueDevCell`（旧「READY → DEV」爬坡任务的查询，随状态派生化重构删除）。
 
-## 7. 定时任务 `task/RequirementStatusTask`
+## 8. 定时任务 `task/RequirementStatusTask`
 
 状态派生化重构后，本任务**不再做「读取事件 → 推进下一状态」的爬坡**，只做**全量对账**：
 
@@ -141,7 +148,7 @@
 - 由启动类 `@EnableScheduling` 启用。多实例部署需注意避免重复执行（见 [08-run-deploy.md](08-run-deploy.md)）。
 - 派生规则细节见 [09-state-derivation.md](09-state-derivation.md)。
 
-## 8. 前端关键实现
+## 9. 前端关键实现
 
 | 文件 | 关键实现点 |
 |------|------|
@@ -152,20 +159,21 @@
 | `components/ProgressSteps.vue` | `currentIndex = STEP_STATUS.indexOf(status)` 驱动点亮；DEV 按参与人工种扇出分支卡；SVG Bézier 三类路径（merge/fan/straight）连接线；头像色板按 userId 取模稳定取色 |
 | `components/RequirementFormDialog.vue` | 项目下拉按 myRole 过滤；参与人「工种→该工种成员」级联动态行；wangEditor `customUpload` 复用附件接口；编辑提交带 `updatedAt` 乐观锁，409 时 emit `conflict` |
 | `views/module/Bugs.vue` | ① 单元格 DIY 编辑（照 Schedule.vue 模式）：`editingKey = 行id|字段名` 全局唯一，Enter/失焦提交、Esc 取消，textarea 自适应高度（v-focus 指令挂载聚焦）；② 清空哨兵：文本 '' / 数值与 ID 0，本地先置 null 再 PUT，失败回滚旧值；③ 截图管理弹窗：上传 + **窗口 paste 事件粘贴上传**（打开挂载/关闭移除），缩略图 = images[0]；④ 视频弹窗：上传（mp4/webm/mov ≤50MB）或粘贴外链，保存一次 PUT 双字段（videoUrl+videoName），名称兜底取 URL 尾段 |
-| `views/Dashboard.vue` | 首页看板：调 `/api/dashboard/summary` 渲染统计卡 + `/api/dashboard/my-requirements` 列表；**ECharts 6** 绘制状态分布饼图（注意与 vxe-table 的按需引入分层） |
-| `views/Reports.vue` | 报表页：状态分布 / 工作量（可选 `months` 区间）/ 项目总览三块；ECharts 柱图 + 折线；数据全部来自 `/api/reports/*` |
-| `views/OperationLogs.vue` | 操作日志页：`meta.pmOrAdmin` 路由；筛选条件（项目/操作人/类型/时间）；管理员见全量、PM 见自己项目；`action` 经前端枚举映射为中文标签（含 `STAGE_SYNC`） |
+| `views/module/Dashboard.vue` | 首页看板：调 `/api/dashboard/summary` 渲染统计卡 + `/api/dashboard/my-requirements` 列表；ECharts 6 绘制状态分布饼图（注意与 vxe-table 的按需引入分层） |
+| `views/module/Reports.vue` | 报表页：状态分布 / 工作量（可选 `months` 区间）/ 项目总览三块；ECharts 柱图 + 折线；数据全部来自 `/api/reports/*` |
+| `views/module/OperationLogs.vue` | 操作日志页：`meta.pmOrAdmin` 路由；筛选条件（项目/操作人/类型/时间）；管理员见全量、PM 见自己项目；`action` 经前端枚举映射为中文标签（含 `STAGE_SYNC`） |
 | `components/ScheduleFilterHeader.vue` | 排期页顶部筛选头（项目/需求/工种/负责人），与 Schedule.vue 状态解耦，便于复用 |
 
-## 9. 容易误改的「雷区」（源自代码注释与实现约定）
+## 10. 容易误改的「雷区」（源自代码注释与实现约定）
 
 1. **排期已排工作量不落库**：`planned_effort` 只是计划值，实际已排 = `SUM(schedule_cell.value)`；跨月顺延按二者比较。不要在 `schedule_row` 上存实时工期。
 2. **空格子不落库**：`schedule_cell` 只存已填的（行 × 工作日），一切统计基于现有格子集合。
 3. **0.1 步进必须 BigDecimal 精确判断**：浮点误差（如 0.30000000000000004）会导致校验误判，落库前规范化为一位小数。
-4. **状态是派生的，不要直接写 DB**：`requirement.status` 是 `RequirementStageService.deriveStage(需求, 排期组, today)` 的**纯函数投影**。任何改状态的地方都必须走 `syncStage`（内部 `applyIfChanged` 条件更新），不要手写 `UPDATE requirement SET status=...`。人工可决策的只有**归档 / 取消**两个终态跃迁。`READY` 已不再是存储态。
-5. **`applyIfChanged` 的 `eq(旧状态)` 保护不能删**：它防的是「A 线程刚派生 PENDING→DEV，B 线程基于旧值又写回」的并发覆盖。删掉就会与取消/归档并发时把终态冲掉。`nextVersionTime()` 显式推进版本也是同一目的（同秒多次编辑）。
-6. **乐观锁版本显式推进**：同秒内多次编辑需 `nextVersionTime()` 保证版本严格递增，直接依赖数据库时间可能导致同秒版本不变。
-7. **PM 不写 project_member**：PM 身份 = `project.creator_id`，前端 `myRole` 中的 `PM` 由代码组装（创建者与工种可并存）。
-8. **`updateById` 忽略 null 字段**：MyBatis-Plus 的固有行为——凡需「清空字段」的更新（Bug 逐格编辑、重新打开置空进度）必须用 `LambdaUpdateWrapper` 显式 `set(field, null)`。
-9. **Bug 无乐观锁是有意设计**：Excel 化「最后写入胜出」模型，不要给 Bug 编辑补加 updatedAt 比对（与需求/排期的乐观锁是两套并存的并发策略）。
-10. **Bug 会写日志但不发通知**：这是刻意的非对称——Bug 高频单元格编辑若发通知会淹没用户；但审计追溯必须留痕。别以「Bug 没通知」为由顺手把日志也删了。
+4. **组内已排不得超过计划工期**：保存排期时若「其他月份已排 + 本月新格子 > plannedEffort」直接 400，必须先改工期。跨月顺延只在「已排 < 工期 且 当月无可排日」时触发。
+5. **状态是派生的，不要直接写 DB**：`requirement.status` 是 `RequirementStageService.deriveStage(需求, 排期组, today)` 的**纯函数投影**。任何改状态的地方都必须走 `syncStage`（内部 `applyIfChanged` 条件更新），不要手写 `UPDATE requirement SET status=...`。人工可决策的只有**归档 / 取消**两个终态跃迁。`READY` 已不再是存储态。
+6. **`applyIfChanged` 的 `eq(旧状态)` 保护不能删**：它防的是「A 线程刚派生 PENDING→DEV，B 线程基于旧值又写回」的并发覆盖。删掉就会与取消/归档并发时把终态冲掉。`nextVersionTime()` 显式推进版本也是同一目的（同秒多次编辑）。
+7. **乐观锁版本显式推进**：同秒内多次编辑需 `nextVersionTime()` 保证版本严格递增，直接依赖数据库时间可能导致同秒版本不变。
+8. **PM 不写 project_member**：PM 身份 = `project.creator_id`，前端 `myRole` 中的 `PM` 由代码组装（创建者与工种可并存）。
+9. **`updateById` 忽略 null 字段**：MyBatis-Plus 的固有行为——凡需「清空字段」的更新（Bug 逐格编辑、重新打开置空进度）必须用 `LambdaUpdateWrapper` 显式 `set(field, null)`。
+10. **Bug 无乐观锁是有意设计**：Excel 化「最后写入胜出」模型，不要给 Bug 编辑补加 updatedAt 比对（与需求/排期的乐观锁是两套并存的并发策略）。
+11. **Bug 会写日志但不发通知**：这是刻意的非对称——Bug 高频单元格编辑若发通知会淹没用户；但审计追溯必须留痕。别以「Bug 没通知」为由顺手把日志也删了。

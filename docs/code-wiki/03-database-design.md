@@ -86,7 +86,7 @@
 | month_id / requirement_id / craft / user_id | 唯一键 `uk_month_req_craft_user` 四列；一行 = 该月表中某需求的某工种 × 某负责人 |
 | seq | 当月表内需求展示序号（同一需求的行共用 seq，分组排序用） |
 | planned_effort | DECIMAL(5,2) 计划工期（PM 填，≤999.99，可空）。**跨全部月份共用**：排期组 = 同（需求,工种,负责人）的全部行，任一月保存工期会同步全组 |
-| status | `TODO 待开始 / DONE 已完成 / VOID 作废`（VOID = 参与人被移除等场景，前端灰显）。**注**：`DONE` 已废弃不再写入，行完成态由前端按「工期 vs 已排合计」派生 |
+| status | `TODO 待开始 / VOID 作废`；`DONE` 为历史遗留值，已废弃不再写入。VOID = 参与人被移除等场景，前端灰显；行完成态由前端按「工期 vs 已排合计」派生 |
 | done_at / done_by | **已废弃**（状态重构后不再写入，仅保留列） |
 | updated_at | 乐观锁版本 |
 
@@ -145,7 +145,7 @@
 ### 2.13 `notification` — 站内通知
 
 - 索引 `idx_receiver_read(receiver_id, is_read, created_at)`。
-- `type`（10 种，见 [02-backend-modules.md](02-backend-modules.md) 第 9 节）、`title`、`content`（VARCHAR 300，超长截断）、`biz_type/biz_id`（前端跳转目标）、`is_read`。
+- `type`（10 种，见 [02-backend-modules.md](02-backend-modules.md) 第 14 节）、`title`、`content`（VARCHAR 300，超长截断）、`biz_type/biz_id`（前端跳转目标）、`is_read`。
 - 注释约定保留 90 天后清理（**清理定时任务未实现**）。
 
 ## 3. 实体关系（ER 概览）

@@ -14,7 +14,7 @@ pm-system 采用经典的**前后端分离 B/S 架构**：Vue 3 单页应用（S
 │ │ Axios 统一拦截器           │ │          │ │        ▼                               │ │
 │ └──────────────────────────┘ │          │ │ Controller（13 个，参数校验/读当前用户）   │ │
 │        views/*（13 个页面）    │          │ │        ▼                               │ │
-│        api/*（12 个领域模块）   │          │ │ Service/Impl（14 个，业务规则+事务）      │ │
+│        api/*（13 个领域模块）   │          │ │ Service/Impl（14 个，业务规则+事务）      │ │
 └──────────────────────────────┘          │ │        ▼                               │ │
         │  Vite dev proxy                  │ │ Mapper（13 个 MyBatis-Plus）            │ │
         │  /api   /upload                  │ │        ▼                               │ │
@@ -52,16 +52,16 @@ pm-system 采用经典的**前后端分离 B/S 架构**：Vue 3 单页应用（S
 |------|------|------|------|
 | 启动 | `PmApplication` | `@SpringBootApplication` + `@MapperScan("com.pm.mapper")` + `@EnableScheduling` | — |
 | 表现层 | `controller`（13 个） | REST 接口定义、`@Valid` 参数校验、从 request 读取当前用户 | → service |
-| 业务层 | `service` + `service.impl`（13 对） | 核心业务规则、`@Transactional` 事务、跨模块编排、通知发送、日志留痕 | → mapper、service（跨模块） |
+| 业务层 | `service` + `service.impl`（14 对） | 核心业务规则、`@Transactional` 事务、跨模块编排、通知发送、日志留痕 | → mapper、service（跨模块） |
 | 数据访问 | `mapper`（13 个） | MyBatis-Plus `BaseMapper` 为主，少量自定义 SQL（跨月组聚合、流水回填、日总量、报表聚合等） | → entity |
 | 领域模型 | `entity`（13 个） | 与表一一对应的实体（Lombok `@Data`） | — |
-| 传输对象 | `dto`（24 个）/ `vo`（约 30 个） | 入参（Bean Validation 注解）/ 出参（不泄露密码等敏感字段） | — |
-| 支撑配置 | `config`（3 个） | 分页插件、CORS + 拦截器注册 + 静态资源映射、附件目录属性 | — |
+| 传输对象 | `dto`（23 个）/ `vo`（30 个） | 入参（Bean Validation 注解）/ 出参（不泄露密码等敏感字段） | — |
+| 支撑配置 | `config`（4 个） | 分页插件、CORS + 拦截器注册 + 静态资源映射、附件目录属性、`Clock` 时间源 | — |
 | 认证 | `security`（3 个） | JWT 签发/解析、登录拦截、当前用户/管理员校验 | → mapper |
-| 公共 | `common`（4 个） | 统一返回 `Result`、业务异常 `BizException`、全局异常处理器、常量 | — |
+| 公共 | `common`（5 个） | 统一返回 `Result`、业务异常 `BizException`、全局异常处理器、工种常量、通知类型常量 | — |
 | 定时 | `task`（1 个） | 每小时 + 启动时全量对账（`RequirementStageService.syncAllStages`） | → service |
 
-13 个 Controller / Service 一览：Auth、User、Project、Requirement、Schedule、Calendar、File、Notification、Bug、**Dashboard**、**Reports**、**Search**、**OperationLog**（后 4 个为 2026-09 新增）。
+13 个 Controller（背后 14 个 Service，`RequirementStageService` 无独立 Controller）一览：Auth、User、Project、Requirement、Schedule、Calendar、File、Notification、Bug、**Dashboard**、**Reports**、**Search**、**OperationLog**（后 4 个为 2026-09 新增）。
 
 **依赖原则**：上层依赖下层；Service 之间协作单向（排期 → 日历/通知/状态派生）；实体/DTO/VO 不反向依赖上层；全项目无循环依赖。
 
@@ -76,7 +76,7 @@ main.ts（Element Plus 全量注册 + 中文包、图标全局注册、Pinia、R
                 │     └── views/module/*.vue（11 个业务页）
                 ├── views/{Login, ChangePassword}.vue（主布局外的独立页）
                 ├── stores/user.ts（Pinia：token/userInfo/forceChangePwd/isPm，localStorage 持久化）
-                └── views 全部经 api/*.ts（12 个领域模块）→ api/request.ts（axios 实例 + 拦截器）
+                └── views 全部经 api/*.ts（13 个领域模块）→ api/request.ts（axios 实例 + 拦截器）
 公共组件：components/{ProgressSteps, RequirementFormDialog, ScheduleRequirementPicker, ScheduleFilterHeader}.vue
 常量：constants/{craft, requirement, bug}.ts（与后端枚举手工对齐）
 图表：views/module/Reports.vue 局部 `import * as echarts from 'echarts/core'`（按需注册 Pie/Bar/Heatmap）
@@ -158,6 +158,8 @@ PM 或管理员归档 → 进归档表（只读，可删除）；重新打开 �
 | 站内通知 | `NotificationService.send` 同步落库，content 截断 300 字 | 各 ServiceImpl（Bug 模块暂未接入） |
 | 状态派生 | stage 纯函数 `deriveStage` 由排期数据+日期派生；写路径 `syncStage` 实时对账，定时任务 `syncAllStages` 兜底 | `RequirementStageService` |
 | 定时任务 | `@Scheduled(cron="0 0 * * * *")` 每小时整点 + `ApplicationReadyEvent` 启动时各对账一次（实时变更已在写路径完成，此处只兜底时间流逝） | `task/RequirementStatusTask` |
+| 跨域 | `CORS_ALLOWED_ORIGINS` 环境变量（默认 `http://localhost:5173,http://localhost:8081`）显式白名单，`allowCredentials(true)`；Nginx 用 `$http_host` 原样透传 Host 避免同源误判 | `config/WebConfig` |
+| 时间源 | 业务代码统一注入 `Clock` 获取「今天/此刻」，测试可替换为可拨动 Clock | `config/ClockConfig` |
 
 ## 7. 技术栈组件速查
 

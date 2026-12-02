@@ -1,6 +1,6 @@
 # 02 · 后端模块与接口职责
 
-后端由 **13 个 Controller** 对外暴露 `/api/**` 接口，与前端 `frontend/src/api/*` 中的 12 个领域模块对应（`request.ts` 为统一实例，不占模块名额；`user.ts` 同时承载通用分页类型）。所有接口统一返回 `Result{code, message, data}`；除 `/api/auth/login` 外均需 `Authorization: Bearer <token>`。
+后端由 **13 个 Controller** 对外暴露 `/api/**` 接口，与前端 `frontend/src/api/*` 中的 13 个领域模块对应（`request.ts` 为统一实例，不占模块名额；`user.ts` 同时承载通用分页类型）。所有接口统一返回 `Result{code, message, data}`；除 `/api/auth/login` 外均需 `Authorization: Bearer <token>`。
 
 > 文中「权限」为业务规则层面的校验（实现在 Service 层）；「登录」= 通过 JWT 拦截器即可。
 
@@ -83,11 +83,11 @@
 | GET | `/api/schedule/months/{monthId}/view` | 登录 | 排期视图（`ScheduleViewVO`：月份 + 整月日历（控制列灰显）+ 按需求分组的排期矩阵行，每行含跨月已排合计 scheduledSum；VOID 行也返回供前端灰显） |
 | POST | `/api/schedule/months/{monthId}/requirements` | 该需求项目的 PM | 将需求加入月表（`ScheduleRequirementDTO`）。需求必须非终态；同需求同月只生成一次；按参与人逐行生成排期行，返回生成行数；完成后 `syncStage` 对账 |
 | DELETE | `/api/schedule/months/{monthId}/requirements/{requirementId}` | 该需求项目的 PM | **把需求从月表移除**：删除该需求在该月的全部排期行及格子（其他月份不受影响）；写 SCHEDULE_REMOVE 日志并通知参与人；完成后 `syncStage` 对账（全部月份无行 → 回退 PENDING）；返回删除的行数 |
-| PUT | `/api/schedule/rows/{rowId}` | 该项目 PM | 保存排期行（`ScheduleRowSaveDTO`：cells 整行替换 + plannedEffort + updatedAt 乐观锁；工期同步全组）。返回新 updatedAt 与跨月顺延信息；完成后 `syncStage` 对账 |
+| PUT | `/api/schedule/rows/{rowId}` | 该项目 PM | 保存排期行（`ScheduleRowSaveDTO`：cells 整行替换 + plannedEffort + updatedAt 乐观锁；工期同步全组）。校验链：非终态 → 非 VOID → 乐观锁 → 工期 0.1 步进/≤999.99 → 格子属于本月且为可排班日、0<v≤1、0.1 步进 → **组内跨月已排合计 ≤ 计划工期** → 同人同日合计 ≤1。返回新 updatedAt 与跨月顺延信息；完成后 `syncStage` 对账 |
 | POST | `/api/schedule/rows/{rowId}/to-next-month` | 该项目 PM | **整个需求添加到下月**：该需求全部排期组（工种×负责人）逐组插入下月新行（格子空白、工期跨月共用）；下月表不存在自动创建；幂等；返回 {monthId, duplicated, insertedCount}；终态需求拒绝 |
 | GET | `/api/schedule/incomplete` | 登录 | **排期未完成需求列表**（前端退出排期界面拦截用）：仅返回**当前用户为项目 PM** 的可修复需求（非终态、排期组未排满、且已有开发工种开工）；普通成员返回空不拦截 |
 
-服务：`ScheduleServiceImpl` —— 全系统规则最复杂的模块（格子校验、同人同日限额、跨月顺延、写路径状态对账），详见 [06-key-classes.md](06-key-classes.md)。**本服务不直接写需求 status**，全部经 `RequirementStageService.syncStage` 收口。
+服务：`ScheduleServiceImpl` —— 全系统规则最复杂的模块（格子校验、同人同日限额、**已排不得超计划工期**、跨月顺延、写路径状态对账），详见 [06-key-classes.md](06-key-classes.md)。**本服务不直接写需求 status**，全部经 `RequirementStageService.syncStage` 收口。
 
 ## 6. 日历模块 CalendarController `/api/calendar`
 
@@ -142,7 +142,7 @@
 | GET | `/api/dashboard/summary` | 汇总卡片（`DashboardSummaryVO`）：未读通知数 / 我参与的非终态需求数 / 本自然月我的排期工时合计 / 我负责的待处理 Bug 数 |
 | GET | `/api/dashboard/my-requirements` | 我参与的需求（`DashboardRequirementVO[]`：非终态、更新时间倒序、上限 20 条） |
 
-服务：`DashboardServiceImpl`。口径：未读通知复用 `NotificationService.unreadCount`；本月工时 = `schedule_cell` 按排期行 `user=我` 聚合（排除 VOID），自然月；待处理 Bug = 我是负责人、未归档、`handle_status` 非 DONE/SKIP。
+服务：`DashboardServiceImpl`。口径：未读通知复用 `NotificationService.unreadCount`；本月工时 = `schedule_cell` 按排期行 `user=我` 聚合（排除 VOID），自然月；待处理 Bug = 我是负责人、未归档、`handle_status` 为空或非 DONE/SKIP。`my-requirements` 仅返回 `requirement_participant` 有我的非终态需求，更新时间倒序取 20 条。
 
 ## 11. 统计报表模块 ReportsController `/api/reports`
 
@@ -210,4 +210,4 @@
 | SearchService | `SearchServiceImpl` | RequirementMapper, BugMapper, ProjectMapper, ProjectMemberMapper, UserMapper |
 | OperationLogService | `OperationLogServiceImpl` | BizOperationLogMapper, ProjectMapper, RequirementMapper, BugMapper, UserMapper |
 
-> `ScheduleServiceImpl` 同时依赖 CalendarService（可排班日判定）、NotificationService（顺延/变更通知）与 RequirementStageService（状态对账），是模块协作的枢纽；`RequirementStageServiceImpl` 是**唯一写需求 status 的派生入口**（归档/取消除外）。所有写操作均带 `@Transactional(rollbackFor = Exception.class)`。
+> `ScheduleServiceImpl` 同时依赖 CalendarService（可排班日判定）、NotificationService（顺延/变更通知）与 RequirementStageService（状态对账），是模块协作的枢纽；`RequirementStageServiceImpl` 是**唯一写需求 status 的派生入口**（归档/取消除外）。涉及多表或跨模块联动的写操作均标注 `@Transactional(rollbackFor = Exception.class)`。

@@ -5,18 +5,22 @@
 | 软件 | 版本/要求 | 说明 |
 |------|----------|------|
 | JDK | 17+（编译目标 `java.version=17`） | 后端运行 |
-| Maven | 仓库自带（`backend/mvnw` / `mvnw.cmd` Wrapper，另备 `.tools/apache-maven-3.9.16/`） | 或系统 Maven，配合根目录 `settings.xml` 阿里云镜像 |
-| Node.js + npm | 18+ | 前端开发/构建 |
+| Maven | 仓库自带 Wrapper（`backend/mvnw` / `mvnw.cmd`），或系统 Maven | 配合根目录 `settings.xml` 阿里云镜像 |
+| Node.js + npm | 18+（CI 使用 Node 20） | 前端开发/构建 |
 | MySQL | 8.x | 数据持久化 |
-| Redis | 5+ | 需求编号流水号 |
+| Redis | 5+ | 需求 / Bug 编号流水号 |
+| Docker + Compose | 可选 | 生产部署与 E2E 依赖 |
 
 ## 2. 数据库初始化
 
 脚本：`backend/src/main/resources/db/init.sql`（建库 `pm_system` utf8mb4 + 13 张表 + 种子管理员，可重复执行部分以 `IF NOT EXISTS` 保护）。
 
 ```bash
-mysql -uroot -p < "D:\IDEA_Project\pm-system\backend\src\main\resources\db\init.sql"
+mysql -uroot -p < backend/src/main/resources/db/init.sql
 ```
+
+也可用 Navicat / DataGrip 等工具直接执行该 SQL 文件。Docker Compose 部署时 `docker-compose.yml`
+会把 `init.sql` 挂载到 MySQL 的 `/docker-entrypoint-initdb.d/`，**仅在数据卷首次初始化时执行一次**。
 
 种子管理员：
 
@@ -25,67 +29,82 @@ mysql -uroot -p < "D:\IDEA_Project\pm-system\backend\src\main\resources\db\init.
 密码：Pm@123456   （BCrypt 哈希存储，force_change_pwd=0，无需强制改密）
 ```
 
-> 也可用 Navicat / DataGrip 等工具直接执行该 SQL 文件。
+**已有旧库升级**（不重建数据）按顺序执行迁移脚本：
+
+```bash
+mysql -uroot -p pm_system < backend/src/main/resources/db/migrate-bug-excel.sql
+mysql -uroot -p pm_system < backend/src/main/resources/db/migrate-schedule-row-status.sql
+```
+
+- `migrate-bug-excel.sql`：Bug 表 Excel 化模型调整（删除 `severity`、增加 `video_name`、放宽字段可空、清理旧进度值）。
+- `migrate-schedule-row-status.sql`：将历史 `schedule_row.status='DONE'` 回退为 `TODO`（幂等）。
 
 ## 3. 配置核对（`backend/src/main/resources/application.yml`）
 
-启动前确认以下配置与本机环境一致，否则修改：
+配置遵循 12-Factor：所有随环境变化的值都是 `${环境变量:本地默认值}`，本地不设环境变量即可直接跑。
+启动前重点确认：
 
 ```yaml
 server:
-  port: 8080                        # 后端端口（与前端代理目标一致）
+  port: ${SERVER_PORT:8080}                  # 后端端口（与前端代理目标一致）
 spring:
   datasource:
-    url: jdbc:mysql://localhost:3306/pm_system?...&serverTimezone=Asia/Shanghai...
-    username: root
-    password: 123456
+    url: ${DB_URL:jdbc:mysql://localhost:3306/pm_system?...}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:123456}
   data:
     redis:
-      host: localhost
-      port: 6379
-      password: 123456              # 本机 Redis 已开启密码认证
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:123456}
+  config:
+    import: optional:file:./config/application-local.yml   # 可挂载外部覆盖配置
 jwt:
-  secret: pm-system-jwt-secret-...  # 生产环境务必更换（HS256 ≥32 字符）
-  expire: 7200                      # token 有效期（分钟）= 5 天
+  secret: ${JWT_SECRET:...}                  # 生产环境务必更换（HS256 ≥32 字符）
+  expire: ${JWT_EXPIRE:7200}                 # token 有效期（分钟）= 5 天
 pm:
-  upload-dir: D:/pm-upload          # 附件存储根目录（不存在会自动创建）
+  upload-dir: ${PM_UPLOAD_DIR:D:/pm-upload}  # 附件存储根目录
 ```
 
-其他：multipart 上限 60MB/65MB（业务白名单图片 10MB / 文档 50MB）；MyBatis-Plus 开发期打印 SQL（`log-impl: StdOutImpl`，**生产请移除**）。
+其他环境变量：`CORS_ALLOWED_ORIGINS`（逗号分隔来源白名单，默认 `http://localhost:5173,http://localhost:8081`）、
+`SQL_LOG_IMPL`（生产可设为 `org.apache.ibatis.logging.nologging.NoLoggingImpl` 关闭 SQL 日志）。
+multipart 上限 60MB/65MB（业务白名单图片 10MB / 文档 50MB）。
 
 ## 4. 启动后端
 
 **方式 A —— Maven Wrapper（推荐）：**
 
-```powershell
-cd D:\IDEA_Project\pm-system\backend
-.\mvnw.cmd spring-boot:run
+```bash
+cd backend
+./mvnw spring-boot:run
+# Windows: .\mvnw.cmd spring-boot:run
 # 网络受限（中央仓库拉不动）时指定镜像：
-.\mvnw.cmd -s ..\settings.xml spring-boot:run
+./mvnw -s ../settings.xml spring-boot:run
 ```
 
 **方式 B —— 系统 Maven：**
 
-```powershell
-mvn -s "D:\IDEA_Project\pm-system\settings.xml" spring-boot:run
+```bash
+mvn -s settings.xml -f backend/pom.xml spring-boot:run
 ```
 
 **方式 C —— IDEA：** 打开 `backend` 为 Maven 项目，运行 `PmApplication.main()`。
 
 启动成功标志：
 - 日志输出 `Tomcat started on port 8080`；
-- `CalendarServiceImpl`（ApplicationRunner）自动预生成未来 12 个月工作日历并打印补生成天数；
+- `CalendarServiceImpl`（ApplicationRunner）自动预生成 `[当月, 今天+12个月]` 工作日历并打印补生成天数；
+- `RequirementStatusTask` 启动时执行一次全量状态对账；
 - 健康检查：`POST http://localhost:8080/api/auth/login` 返回 `{"code":200,...}`。
 
 ## 5. 启动前端
 
-```powershell
-cd D:\IDEA_Project\pm-system\frontend
+```bash
+cd frontend
 npm install
 npm run dev
 ```
 
-- 开发服务 `http://localhost:5173`；Vite 代理 `/api`、`/upload` → `http://localhost:8080`（`vite.config.ts`）。
+- 开发服务 `http://localhost:5173`；Vite 代理 `/api`、`/upload` → `http://localhost:8080`（可用 `VITE_API_TARGET` 覆盖）。
 - 浏览器访问 `http://localhost:5173`，用 `admin / Pm@123456` 登录。
 - 构建会先跑 `vue-tsc --noEmit` 全量类型检查，再产出静态文件。
 
@@ -109,20 +128,22 @@ npm run dev
 
 **后端打包：**
 
-```powershell
-cd D:\IDEA_Project\pm-system\backend
-.\mvnw.cmd clean package          # 产物 target/pm-backend-1.0.0-SNAPSHOT.jar
+```bash
+cd backend
+./mvnw clean package              # 产物 target/pm-backend-1.0.0-SNAPSHOT.jar
 java -jar target/pm-backend-1.0.0-SNAPSHOT.jar
+# 完整质量门禁（含 Testcontainers 集成测试 + JaCoCo）：
+./mvnw verify
 ```
 
 **前端构建：**
 
-```powershell
-cd D:\IDEA_Project\pm-system\frontend
+```bash
+cd frontend
 npm run build                     # 产物 dist/（需通过 vue-tsc 类型检查）
 ```
 
-**Nginx 参考配置：**
+**Nginx 参考配置（生产同源反向代理）：**
 
 ```nginx
 server {
@@ -132,29 +153,60 @@ server {
     location / {
         try_files $uri $uri/ /index.html;   # SPA history 路由 fallback
     }
-    location /api {
-        proxy_pass http://127.0.0.1:8080;
+    location /api/ {
+        proxy_pass http://127.0.0.1:8080/api/;
+        # 关键：原样透传含端口的 Host，否则 Spring 会把同源请求误判为跨域并 403
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        client_max_body_size 65m;
     }
-    location /upload {
-        proxy_pass http://127.0.0.1:8080;   # 附件静态资源
+    location /upload/ {
+        proxy_pass http://127.0.0.1:8080/upload/;   # 附件静态资源
+        proxy_set_header Host $http_host;
     }
 }
 ```
 
+**Docker Compose 部署（仓库默认生产方式）：**
+
+> compose 中的 `image` 指向阿里云 ACR，镜像由 CI 构建推送；服务器只 `pull + up`，不在本机构建。
+
+```bash
+# 1. 准备环境变量（务必替换全部 change-me / 示例值）
+cp .env.example .env && vim .env
+
+# 2. 指定要部署的 commit SHA 并拉取镜像（IMAGE_TAG 缺失时 compose 会直接报错）
+export IMAGE_TAG=<commit-sha>
+docker compose pull
+docker compose up -d
+
+# 3. 查看状态与日志
+docker compose ps
+docker compose logs -f backend
+```
+
+- 对外只暴露前端 `8081:80`；backend 8080、MySQL 3306、Redis 6379 仅在 compose 内部网络可达。
+- `backend` 通过服务名 `mysql` / `redis` 连接依赖；附件使用具名卷 `pm-upload` 持久化到 `/pm-upload`。
+- 正式发布走 `scripts/deploy.sh`（拉取 ACR 镜像 + `IMAGE_TAG=commit SHA`），CI 见 `.github/workflows/build-deploy.yml`；回滚见 `scripts/rollback.sh`。
+- 本地想从源码构建镜像时，用 `docker build -f backend/Dockerfile -t pm-backend:<sha> .`（构建上下文必须是仓库根，契约文件在根目录 `contracts/`）。
+
 **生产检查清单：**
 
-1.更换 `jwt.secret` 与数据库/Redis 密码（勿用仓库示例值）。
-2. 移除 `log-impl: StdOutImpl` SQL 日志。
-3. CORS 收敛 `allowedOriginPatterns`（当前为 `*` + allowCredentials）。
+1. 更换 `jwt.secret` 与数据库/Redis 密码（勿用仓库示例值）。
+2. 生产关闭 SQL 日志（`SQL_LOG_IMPL=org.apache.ibatis.logging.nologging.NoLoggingImpl`）。
+3. CORS 使用显式来源白名单 `CORS_ALLOWED_ORIGINS`，**不要填 `*`**；Nginx 用 `Host $http_host` 原样透传。
 4. `/upload/**` 静态资源无鉴权（拿到 URL 即可访问），敏感附件需另行加固；`pm.upload-dir` 指向持久化磁盘并纳入备份。
 5. 定时任务（每小时 **全量状态对账** `syncAllStages`）随进程运行，**多实例部署会重复执行**，建议单实例开启或加分布式锁。注意启动时也会对账一次（`ApplicationReadyEvent`）。
 6. 通知表注释约定保留 90 天（清理任务未实现），需人工或自行实现清理。
+7. 容器内存参数（`JAVA_TOOL_OPTIONS -Xmx320m`、MySQL `innodb-buffer-pool-size=64M`、各服务 `mem_limit`）是针对小内存宿主机的 OOM 防护，不要随意删除。
 
 ## 8. 常见问题（FAQ）
 
 | 现象 | 原因与处理 |
 |------|------|
-| Maven 依赖下载失败/超时 | 未走镜像：加 `-s ..\settings.xml`（阿里云镜像），或直接用仓库内 `.tools/apache-maven-3.9.16` |
+| Maven 依赖下载失败/超时 | 未走镜像：加 `-s ../settings.xml`（阿里云镜像），或使用 `./mvnw`；确认网络可访问 `maven.aliyun.com` |
 | 后端启动报 Redis 连接失败/认证错误 | `application.yml` 中 Redis 密码/端口与本机不一致 |
 | 后端启动报 `Unknown database 'pm_system'` | 未执行 `init.sql`，见第 2 节 |
 | 登录提示「用户名或密码错误」 | 种子管理员 `admin/Pm@123456`；或该账号被新建/重置密码（初始密码 `Pm@123456`） |

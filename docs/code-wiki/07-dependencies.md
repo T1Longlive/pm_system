@@ -18,14 +18,16 @@
 | jjwt-jackson | 0.11.5 | runtime | JWT JSON 序列化 |
 | lombok | BOM | optional | 编译期简化 POJO |
 | spring-boot-starter-test | BOM | test | JUnit 6 / Mockito 5 / AssertJ 3 |
-| testcontainers（core + mysql） | 2.0.5 | test | 集成测试真实 MySQL 8 / Redis 7 容器 |
+| testcontainers（core + mysql） | Spring Boot BOM 管理（2.x） | test | 集成测试真实 MySQL 8 容器（容器在 `AbstractIntegrationTest` 静态块手动启动） |
 | archunit | 1.4.1 | test | 分层依赖架构守护 |
 
 **构建插件**：`spring-boot-maven-plugin`（打包时排除 Lombok）。
 
 **构建配置**：
-- 仓库根 `settings.xml`：将 `central` 镜像到**阿里云公共仓库**（`https://maven.aliyun.com/repository/public`），用法 `mvn -s d:\IDEA_Project\pm-system\settings.xml <goal>`。
-- `backend/.mvn/wrapper/`：Maven Wrapper；仓库另自带完整 Maven 3.9.16 于 `.tools/apache-maven-3.9.16/`。
+- 仓库根 `settings.xml`：将 `central` 镜像到**阿里云公共仓库**（`https://maven.aliyun.com/repository/public`），用法 `mvn -s settings.xml <goal>`。
+- `backend/.mvn/wrapper/`：Maven Wrapper（`mvnw` / `mvnw.cmd`），无需预装 Maven。
+- `backend/Dockerfile`：多阶段构建（Maven 3.9 + JDK17 构建 → Temurin 17 JRE 运行），构建阶段执行 `mvn clean package`（单元测试失败即镜像构建失败）。
+- `frontend/Dockerfile`：Node 20 构建 → Nginx Alpine 托管，`npm run build` 含 `vue-tsc` 类型检查。
 
 ## 2. 后端内部模块依赖
 
@@ -35,14 +37,14 @@ controller(13) ──► service 接口(14) ──► service.impl(14) ──►
                                         │
                                         ├──► CalendarService（排期判定可排班日）
                                         ├──► NotificationService（状态/顺延/变更通知）
-                                        └──► OperationLogService（操作审计埋点）
+                                        └──► BizOperationLogMapper（各 Service 直接写审计日志）
 common / config / security / entity / dto / vo ←── 被各层依赖（自身不依赖上层）
 ```
 
-- **协作枢纽**：`ScheduleServiceImpl` 依赖 CalendarService（可排班日判定）、NotificationService（通知）、`RequirementStageService`（状态对账）、`OperationLogService`（审计）——它是排期与需求状态机的「连接器」。**注意方向**：排期写完后调 `syncStage` 反推需求状态，而不是反过来。
+- **协作枢纽**：`ScheduleServiceImpl` 依赖 CalendarService（可排班日判定）、NotificationService（通知）、`RequirementStageService`（状态对账），并直接通过 `BizOperationLogMapper` 写审计日志——它是排期与需求状态机的「连接器」。**注意方向**：排期写完后调 `syncStage` 反推需求状态，而不是反过来。
 - **`RequirementStageService`** 是新的状态中枢：被 `ScheduleServiceImpl`（保存/删需求/添加需求后对账）、`RequirementServiceImpl`（参与人变更后对账）以及定时任务共同调用；它本身只读排期数据 + 条件写 `requirement.status`。（`BugServiceImpl` **不**调用它——Bug 与需求排期是两条线。）
 - **Service 间协作全部单向**，无循环依赖；`BugServiceImpl` 只依赖 Mapper + Redis + BizOperationLogMapper（不依赖其他业务 Service）。
-- Mapper 层：`ScheduleRowMapper`（6 个自定义方法）、`RequirementMapper`（1 个）、`BugMapper`（1 个）有自定义 SQL，其余为纯 `BaseMapper`。
+- Mapper 层自定义 SQL：`ScheduleRowMapper`（6 个方法）、`ScheduleCellMapper`（2 个报表/工作台聚合）、`RequirementMapper`（`selectMaxSeq` + 报表状态分布）、`BugMapper`（`selectMaxSeq`）、`BizOperationLogMapper`（操作人去重），其余为纯 `BaseMapper`。
 - 特殊点：`CurrentUser`（security 包）静态持有 `UserMapper`（@PostConstruct 注入）做管理员校验。
 
 ## 3. 前端 npm 依赖（`frontend/package.json`）
@@ -69,11 +71,11 @@ name `pm-system-frontend`，private，`type: "module"`。scripts：`dev`（vite�
 
 ```
 main.ts ──► router/index.ts（守卫 ──► stores/user.ts ──► api/auth.ts）
-views/* ──► api/*（12 个领域模块）──► api/request.ts（axios 实例）
+views/* ──► api/*（13 个领域模块）──► api/request.ts（axios 实例）
 views/module/Schedule.vue ──► components/{ScheduleRequirementPicker, ScheduleFilterHeader}.vue
 views/{Requirements, RequirementDetail}.vue ──► components/{RequirementFormDialog, ProgressSteps}.vue
 views/{Dashboard, Reports}.vue ──► echarts（按需引入图表）
-views/OperationLogs.vue ──► api/operationLog.ts
+views/module/OperationLogs.vue ──► api/operationLogs.ts
 views/module/Bugs.vue ──► api/{bug, project, file}.ts + constants/bug.ts
 constants/* ──► 被 views/components 引用（状态/工种/Bug 进度文案与颜色）
 ```
@@ -101,8 +103,9 @@ constants/* ──► 被 views/components 引用（状态/工种/Bug 进度文�
 | MySQL 8.x | `localhost:3306/pm_system`（root/123456） | 持久化，13 张表 |
 | Redis | `localhost:6379` db0（密码 123456） | 需求/Bug 编号流水号（INCR） |
 | JDK | 17+（编译目标 17） | 后端运行 |
-| Node.js + npm | 18+ | 前端开发/构建 |
+| Node.js + npm | 18+（CI 使用 Node 20） | 前端开发/构建 |
 | 本地磁盘 | `D:/pm-upload`（`pm.upload-dir`） | 附件存储（目录自动创建） |
+| Docker / Docker Compose | 可选 | 生产编排（frontend / backend / mysql / redis）与 E2E 依赖 |
 
 ## 6. 测试体系
 
