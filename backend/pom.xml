@@ -72,7 +72,7 @@
           （parserBuilder() → parser()），单独升更安全。本轮先把 Spring Boot 4
           跑通，再单独处理 jjwt 与 Jackson 3 的共存问题。
         -->
-        <jjwt.version>0.11.5</jjwt.version>
+        <jjwt.version>0.13.0</jjwt.version>
     </properties>
 
     <dependencies>
