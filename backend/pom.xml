@@ -36,7 +36,7 @@
         <!-- 本机为 JDK 18，编译目标为 17（Spring Boot 3 最低要求） -->
         <java.version>17</java.version>
         <!-- 升到 MyBatis-Plus 3.5.17：3.5.15+ 才正式兼容 Spring Boot 4 -->
-        <mybatis-plus.version>3.5.17</mybatis-plus.version>
+        <mybatis-plus.version>3.5.19</mybatis-plus.version>
 
         <!--
           覆盖内嵌 Tomcat 版本（Spring Boot 4.1.1 默认带 11.0.24）。
