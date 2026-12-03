@@ -1,0 +1,24 @@
+# gitleaks 配置：在默认规则之上，只放行「明确是测试夹具/文档占位符」的值。
+# 注意：放行不等于安全。仓库历史里出现过的任何真实密钥都应立即轮换。
+[extend]
+useDefault = true
+
+[allowlist]
+description = "测试夹具、文档示例与本地默认值"
+paths = [
+  '''.*frontend[\\/]e2e[\\/].*''',
+  '''.*frontend[\\/]src[\\/].*\.spec\.ts''',
+  '''.*backend[\\/]src[\\/]test[\\/].*''',
+  '''.*docs[\\/].*''',
+  '''.*\.md''',
+  '''.*\.env\.example''',
+  '''.*docker-compose.*\.ya?ml''',
+  '''.*infra[\\/].*''',
+  # 依赖与构建产物由 Dependabot / Trivy 负责，不在源码密钥扫描范围内
+  '''.*node_modules[\\/].*''',
+  '''.*target[\\/].*''',
+  '''.*dist[\\/].*''',
+]
+regexes = [
+  '''(?i)(change-me|your-(app|alipay|mysql|redis|mail)|Test@123456|Pm@123456|E2e@123456|NewPwd@20261116|Wrong@123456|NewPass@123456|it-password|pm123456|123456)''',
+]

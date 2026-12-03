@@ -345,8 +345,16 @@ t1longlive/cloudland-backend:<commit-sha> t1longlive/cloudland-frontend:<commit-
 | 自动部署到生产 | CD | ✅ | ✅ | 加了「过期即跳过」防竞态（§7.10） |
 | 健康检查 | CD | ⚠️ 只盯前端 | ✅ **前后端都查** | 生产实测 `stable 26s, restarts=0`（§6.3） |
 | 回滚 | CD | ❌ | ✅ **已具备且可用** | 机制已验证、实测通过，ACR 现有 2 个版本可回退（§6.1） |
+| 部署审批 | CD | ❌ | 🟡 **代码已支持，需配置** | `deploy` 绑定 `production` Environment；在 Settings 配 Required reviewers 后生效 |
+| 预发环境 | CD | ❌ | 🟡 **通道已就绪** | `deploy-staging` 作业 + `STAGING_*` secrets；默认关闭（`STAGING_ENABLED`） |
+| 部署后探活 / 自动回滚 | CD | ❌ | ✅ **已具备** | 失败读 `/var/log/pm-system-current-tag` 自动 `rollback.sh` |
+| 供应链安全 | CI | ❌ | ✅ **已接入** | `security.yml`：gitleaks + CodeQL；Dependabot 周度提 PR |
 
-**当前形态仍是 Continuous Deployment（推到 main 直接上生产，无人为确认）。**
+> **2026-12-03 更新**：上表已覆盖最新实现。原「无人为确认」的判断只对未配置 Environment 的仓库成立 ——
+> 代码层已经支持审批，但**审批规则必须在 GitHub 仓库设置里配置 required reviewers 才会真正生效**。
+
+**当前形态**：配置 `production` 环境审批后是 Continuous Delivery（推 main → 等批准 → 上线）；
+未配置审批时仍等价于 Continuous Deployment，属于部署配置项而非代码缺陷。
 
 ### 5.2 补全计划进度
 
@@ -356,6 +364,8 @@ t1longlive/cloudland-backend:<commit-sha> t1longlive/cloudland-frontend:<commit-
 | **阶段二** | 补上 CI（单元测试） | **100%** | ✅ **云端已验证**：构建日志 `Tests run: 24, Failures: 0`（§6.2） |
 | **阶段三** | 健康检查补上后端 | **100%** | ✅ 健康路径生产实测 `stable 26s, restarts=0`；**故障路径也已在生产被意外验证** —— 16:53 前端 `restarts=1` 被拦下并 `exit 1`（§6.3） |
 | 阶段四 | 内存与稳定性 | **100%** | ✅ **事故驱动，已完成**（JVM 堆上限 + MySQL 参数 + swap + `mem_limit`，见 §6.4） |
+| 阶段五 | 测试体系（单元/切片/集成/前端/E2E + 覆盖率门禁） | **100%** | ✅ 459 个唯一用例；后端行覆盖 ≥80%、前端 ≥90%，见 `docs/quality.md` |
+| 阶段六 | 供应链安全与可安全部署 | **100%** | ✅ gitleaks + CodeQL + Dependabot；生产审批 + staging + 探活 + 自动/手动回滚 |
 
 ### 5.3 核心问题：原问题已解决，但边界要说清
 

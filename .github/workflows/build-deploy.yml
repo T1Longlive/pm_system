@@ -30,6 +30,15 @@ on:
       - 'settings.xml'
       - '.github/workflows/**'
   workflow_dispatch:
+    inputs:
+      target:
+        description: '部署目标（staging 需要先配置 STAGING_* secrets 与 STAGING_ENABLED 变量）'
+        required: true
+        default: production
+        type: choice
+        options:
+          - production
+          - staging
 
 env:
   ACR_HOST: crpi-jzqyelh9p5zb0dmu.cn-chengdu.personal.cr.aliyuncs.com
@@ -148,8 +157,17 @@ jobs:
           echo "frontend : $ACR_HOST/$ACR_NAMESPACE/pm-frontend:${{ github.sha }}"
 
   deploy:
-    name: 部署到腾讯云服务器
+    name: 部署到生产环境（需审批）
     needs: build
+    if: github.event_name != 'workflow_dispatch' || inputs.target == 'production'
+    # 在 Settings → Environments 给 production 配置 Required reviewers 后，
+    # 部署会停在「等待审批」，批准后才执行 SSH。
+    # 环境级 secrets 优先于仓库级 secrets，同名覆盖。
+    environment:
+      name: production
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     # 部署只是 SSH + 拉镜像 + 健康检查，正常 2~3 分钟。
     # 给 10 分钟：SSH 连不上时会一直重试到超时，别让整个流水线挂太久。
@@ -187,6 +205,11 @@ jobs:
             # docker 也读不到 /root/.docker/config.json 里的 ACR 登录凭据。
             export HOME=/root
             cd /root/pm-system
+
+            # 先记下线上正在跑的版本：部署失败时用它自动回滚。
+            PREV_TAG="$(cat /var/log/pm-system-current-tag 2>/dev/null || true)"
+            echo "Previous deployed tag: ${PREV_TAG:-<none>}"
+
             # 先同步代码再执行脚本 —— 否则 deploy.sh 内部的 git reset --hard
             # 会把「正在执行的自己」覆盖掉，bash 后续读到的行可能与开头不一致。
             # 同步后 deploy.sh 自己的 fetch/reset 就是 no-op，不会再覆盖自身。
@@ -199,4 +222,94 @@ jobs:
             # CI_COMMIT_SHA 供 deploy.sh 的竞态守卫使用
             # （构建期间又有新 push 时跳过本次部署，交给更新的那次流水线）
             export CI_COMMIT_SHA=${{ github.sha }}
-            /bin/bash scripts/deploy.sh main
+
+            rollback() {
+              if [ -z "${PREV_TAG:-}" ]; then
+                echo "::error::部署失败且没有可回滚的历史版本"
+                return 1
+              fi
+              echo "::warning::部署失败，自动回滚到 $PREV_TAG"
+              # 用 rollback.sh 而不是直接 deploy.sh：它会先校验 ACR 上镜像存在，
+              # 且会打印当前版本与目标版本，便于审计。
+              /bin/bash scripts/rollback.sh "$PREV_TAG" --yes || true
+              return 1
+            }
+
+            if ! /bin/bash scripts/deploy.sh main; then
+              rollback
+              exit 1
+            fi
+
+            # 部署后探活：容器 running 不等于应用可用（卡死/假活）。
+            # 前端 nginx 能返回 200 才说明整条链路基本可用。
+            if ! curl -fsS --max-time 10 http://127.0.0.1:8081/ >/dev/null; then
+              echo "::error::部署后 HTTP 探活失败"
+              rollback
+              exit 1
+            fi
+            echo "部署成功：${{ github.sha }}，HTTP 探活通过"
+
+  # ====================================================================
+  # 预发环境：只允许手动触发，需设置 STAGING_ENABLED=true 与 STAGING_* secrets。
+  # 预发必须是独立服务器：deploy.sh 的 APP_DIR、容器名、8081 端口都是固定的。
+  # ====================================================================
+  deploy-staging:
+    name: 部署到预发环境
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'staging' && vars.STAGING_ENABLED == 'true'
+    environment:
+      name: staging
+    concurrency:
+      group: deploy-staging
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 体检：预发 Secrets 是否就位
+        env:
+          STAGING_SERVER_HOST: ${{ secrets.STAGING_SERVER_HOST }}
+          STAGING_SERVER_USER: ${{ secrets.STAGING_SERVER_USER }}
+          STAGING_SSH_PRIVATE_KEY: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for pair in "STAGING_SERVER_HOST:$STAGING_SERVER_HOST" \
+                      "STAGING_SERVER_USER:$STAGING_SERVER_USER" \
+                      "STAGING_SSH_PRIVATE_KEY:$STAGING_SSH_PRIVATE_KEY"; do
+            if [ -z "${pair#*:}" ]; then
+              echo "MISSING: ${pair%%:*}"
+              missing=1
+            else
+              echo "OK: ${pair%%:*}"
+            fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+
+      - name: SSH 执行预发部署
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.STAGING_SERVER_HOST }}
+          username: ${{ secrets.STAGING_SERVER_USER }}
+          key: ${{ secrets.STAGING_SSH_PRIVATE_KEY }}
+          port: 22
+          script: |
+            set -euo pipefail
+            export HOME=/root
+            cd /root/pm-system
+            PREV_TAG="$(cat /var/log/pm-system-current-tag 2>/dev/null || true)"
+            git fetch origin main
+            git reset --hard origin/main
+            export IMAGE_TAG=${{ github.sha }}
+            export CI_COMMIT_SHA=${{ github.sha }}
+            if ! /bin/bash scripts/deploy.sh main; then
+              if [ -n "${PREV_TAG:-}" ]; then
+                echo "::warning::预发部署失败，回滚到 $PREV_TAG"
+                /bin/bash scripts/rollback.sh "$PREV_TAG" --yes || true
+              fi
+              exit 1
+            fi
+            curl -fsS --max-time 10 http://127.0.0.1:8081/ >/dev/null || {
+              echo "::error::预发 HTTP 探活失败"
+              exit 1
+            }
+            echo "预发部署成功：${{ github.sha }}"

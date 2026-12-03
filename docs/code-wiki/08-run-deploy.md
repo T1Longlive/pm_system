@@ -190,6 +190,8 @@ docker compose logs -f backend
 - 对外只暴露前端 `8081:80`；backend 8080、MySQL 3306、Redis 6379 仅在 compose 内部网络可达。
 - `backend` 通过服务名 `mysql` / `redis` 连接依赖；附件使用具名卷 `pm-upload` 持久化到 `/pm-upload`。
 - 正式发布走 `scripts/deploy.sh`（拉取 ACR 镜像 + `IMAGE_TAG=commit SHA`），CI 见 `.github/workflows/build-deploy.yml`；回滚见 `scripts/rollback.sh`。
+- 生产部署绑定 GitHub Environment `production`，配置 Required reviewers 后需人工批准；部署后 HTTP 探活失败会自动回滚。预发通过手动触发并选择 `staging`（需 `STAGING_ENABLED=true` 与 `STAGING_*` secrets），手动回滚入口为 `.github/workflows/rollback.yml`。
+- 供应链安全：`.github/workflows/security.yml`（gitleaks + CodeQL）与 `.github/dependabot.yml`。
 - 本地想从源码构建镜像时，用 `docker build -f backend/Dockerfile -t pm-backend:<sha> .`（构建上下文必须是仓库根，契约文件在根目录 `contracts/`）。
 
 **生产检查清单：**

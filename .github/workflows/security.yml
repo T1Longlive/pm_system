@@ -1,0 +1,86 @@
+name: Security
+
+# 安全左移：密钥泄露 / 代码缺陷在合并前拦截。
+# 依赖漏洞由 Dependabot + 构建阶段 Trivy 镜像扫描负责，这里不重复做全量 CVE 扫描。
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "0 20 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+  actions: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  secret-scan:
+    name: 密钥泄露扫描 (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 扫描工作区中的明文密钥
+        # --no-git 只扫当前工作树；历史泄露通过「轮换 + 安全事件」处理。
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest detect \
+            --source=/repo \
+            --no-git \
+            --config=/repo/.gitleaks.toml \
+            --redact \
+            --max-target-megabytes 2 \
+            --verbose
+
+  codeql-java:
+    name: CodeQL (Java)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: "17"
+          distribution: temurin
+          cache: maven
+
+      - name: 初始化 CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: java
+          queries: security-and-quality
+
+      - name: 编译（不跑测试，只给 CodeQL 提供字节码）
+        run: mvn -B -ntp -s settings.xml -f backend/pom.xml -DskipTests package
+
+      - name: 分析并上传结果
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:java"
+
+  codeql-javascript:
+    name: CodeQL (TypeScript/Vue)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 初始化 CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-and-quality
+          build-mode: none
+
+      - name: 分析并上传结果
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:javascript-typescript"

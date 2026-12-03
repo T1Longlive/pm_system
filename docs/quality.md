@@ -34,6 +34,10 @@ flowchart LR
 | 接口契约 | Controller 路由、前端调用、真实响应三层对齐 | `contracts/openapi.json` + `ApiContractTest` / `contract.spec.ts` / `api-contract.spec.ts` |
 | 性能 | p95 < 800ms、失败率 < 1%、checks > 99% | `frontend/perf/smoke.js` |
 | 部署 | 测试工作流失败则不构建、不推送、不部署 | `build-deploy.yml` 的 `needs: tests` |
+| 供应链安全 | gitleaks 密钥扫描 + CodeQL（Java/TS）零高危泄露/缺陷 | `security.yml` |
+| 依赖更新 | Dependabot 周度 PR；Spring/前端主版本人工评估 | `.github/dependabot.yml` |
+| 部署审批 | `production` Environment 的 required reviewers | GitHub Settings → Environments |
+| 部署后校验 | 前端 HTTP 探活失败自动回滚到上一版本 | `build-deploy.yml` + `scripts/rollback.sh` |
 
 ## 3. 关键设计决策
 
@@ -52,6 +56,7 @@ flowchart LR
 - `frontend-coverage`：Vitest 覆盖率 + JUnit XML
 - `frontend-e2e-report`：Playwright HTML/JSON/trace/video + k6 summary JSON
 - `test-summary`：`scripts/test-summary.mjs` 聚合的 Markdown，同时写入 GitHub Step Summary
+- `security.yml`：gitleaks / CodeQL 结果进入 GitHub Security 页面；Trivy 镜像扫描在构建阶段硬阻断
 
 Flaky 策略：
 
@@ -89,5 +94,5 @@ Flaky 策略：
 ## 6. 后续路线
 
 1. **测试有效性**：PIT 变异测试覆盖状态派生与排期计算，按存活变异补断言，目标 mutation score ≥ 60%。
-2. **安全与韧性**：从契约生成“端点 × 角色”权限矩阵；ZAP baseline 夜间扫描；Redis/DB/JWT 异常注入。
+2. **安全与韧性**：已完成 gitleaks + CodeQL + Dependabot；下一步从契约生成“端点 × 角色”权限矩阵，ZAP baseline 夜间扫描，Redis/DB/JWT 异常注入。
 3. **面试材料**：独立整理 STAR 长版、20 问 Q&A、10 分钟演示脚本与中英简历 bullet。

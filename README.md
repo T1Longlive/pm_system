@@ -130,6 +130,20 @@ CI 测试流水线见 `.github/workflows/test.yml`，并被 `build-deploy.yml` �
 测试失败则不会构建/推送镜像，也不会部署。完整的测试策略、门禁、flaky 管理与面试讲法见
 [`docs/quality.md`](docs/quality.md)。
 
+## 安全与部署
+
+- **供应链安全**：`.github/workflows/security.yml` 跑 gitleaks（密钥泄露）与 CodeQL（Java/TypeScript）；
+  `.github/dependabot.yml` 周度提 Maven/npm/Actions/Docker 依赖 PR，主版本需人工评估。
+- **镜像安全**：构建阶段 Trivy 硬门禁（CRITICAL/HIGH 阻断），基础镜像由
+  `.github/workflows/refresh-base-images.yml` 月度刷新。
+- **生产审批**：`build-deploy.yml` 的 `deploy` 绑定 GitHub Environment `production`。
+  在 Settings → Environments 配置 Required reviewers 后，部署会等待人工批准。
+- **预发通道**：手动触发 `build-deploy.yml` 并选择 `staging`，需先设置 Variables
+  `STAGING_ENABLED=true` 与 `STAGING_*` secrets（独立服务器）。
+- **回滚**：部署后 HTTP 探活失败会自动回滚到上一版本；也可手动运行
+  `.github/workflows/rollback.yml`，输入 commit SHA 与环境。
+  服务器侧脚本为 `scripts/rollback.sh`（先校验 ACR 镜像存在，再交给 `deploy.sh`）。
+
 ## 文档导航
 
 *   **架构设计**：[docs/code-wiki/01-architecture.md](docs/code-wiki/01-architecture.md)
