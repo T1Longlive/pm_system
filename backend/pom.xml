@@ -22,7 +22,7 @@
 
           Spring Boot 4.x 基线：Spring Framework 7 + Jackson 3，仍支持 Java 17。
         -->
-        <version>4.1.1</version>
+        <version>4.2.0</version>
         <relativePath/>
     </parent>
 
