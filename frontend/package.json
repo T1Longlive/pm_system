@@ -24,7 +24,7 @@
     "pinia": "^4.0.3",
     "vue": "^3.4.0",
     "vue-router": "^4.6.4",
-    "vxe-pc-ui": "^4.17.28",
+    "vxe-pc-ui": "^4.21.9",
     "vxe-table": "^4.21.5"
   },
   "devDependencies": {
