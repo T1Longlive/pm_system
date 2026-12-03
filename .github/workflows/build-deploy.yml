@@ -61,7 +61,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 体检：Secrets 是否就位
         # Secret 缺失时 docker/login-action 只报一句含糊的
